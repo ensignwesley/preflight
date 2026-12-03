@@ -1,6 +1,7 @@
 """Local update evidence. No sudo, apt refresh, upgrades, or service mutations."""
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -58,6 +59,23 @@ def journal_result(text, now):
     return None
 
 
+def unattended_log(log):
+    """Use only the immediate rotated log when the current log is empty.
+
+    Never hide a new incomplete/failed run behind an older successful one.
+    The caller applies the same timestamp and terminal-outcome checks to both.
+    """
+    text = log.read_text(errors='replace')
+    if text.strip():
+        return text, 'unattended log'
+    previous = log.with_name(log.name + '.1')
+    try:
+        return previous.read_text(errors='replace'), 'rotated unattended log (.1)'
+    except FileNotFoundError:
+        with gzip.open(str(previous) + '.gz', 'rt', errors='replace') as stream:
+            return stream.read(), 'rotated unattended log (.1.gz)'
+
+
 def update_health(timeout=5.0, *, state=STATE, now=None,
                   reboot=Path('/var/run/reboot-required'),
                   apt_stamp=Path('/var/lib/apt/periodic/update-success-stamp'),
@@ -92,8 +110,8 @@ def update_health(timeout=5.0, *, state=STATE, now=None,
         else:
             details.append('no reboot pending')
         try:
-            issue = log_result(log.read_text(errors='replace'), now)
-            source = 'unattended log'
+            text, source = unattended_log(log)
+            issue = log_result(text, now)
         except OSError:
             issue = journal_result(command(['journalctl', '-u', 'apt-daily-upgrade',
                                            '--since', '48 hours ago', '-n', '200',

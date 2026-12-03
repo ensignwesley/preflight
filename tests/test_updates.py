@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import tempfile
@@ -9,6 +10,30 @@ from preflight.updates import GRACE, journal_result, log_result, update_health
 
 
 class UpdateTests(unittest.TestCase):
+    def test_rotation_does_not_hide_stale_or_new_failed_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stamp, log = root / 'stamp', root / 'log'
+            stamp.touch()
+            now = 1792638000  # 2026-10-22 03:00 UTC
+            os.utime(stamp, (now, now))
+            log.write_text('')
+            with gzip.open(str(log) + '.1.gz', 'wt') as stream:
+                stream.write('2026-10-22 02:00:00 INFO Starting unattended upgrades script\n'
+                             '2026-10-22 02:01:00 INFO All upgrades installed\n')
+            def probe(at=now):
+                with patch('preflight.updates.command', return_value='Listing...\n'):
+                    return update_health(state=root / 'state', now=at,
+                                         reboot=root / 'no-reboot', apt_stamp=stamp, log=log)
+            result = probe()
+            self.assertEqual(result.status, 'pass', result.detail)
+            self.assertIn('rotated unattended log (.1.gz)', result.detail)
+            self.assertIn('stale', probe(now + GRACE + 1).detail)
+            log.write_text('2026-10-22 02:30:00 INFO Starting unattended upgrades script\n')
+            self.assertIn('lacks terminal', probe().detail)
+            log.write_text(log.read_text() + '2026-10-22 02:31:00 ERROR broken dpkg\n')
+            self.assertIn('errors', probe().detail)
+
     def test_latest_incomplete_or_failed_run_cannot_reuse_older_success(self):
         old = '2026-10-22 01:00:00 INFO Starting unattended upgrades script\n2026-10-22 01:01:00 INFO All upgrades installed\n'
         new = '2026-10-22 02:00:00 INFO Starting unattended upgrades script\n'
